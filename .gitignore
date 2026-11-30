@@ -1,0 +1,11 @@
+# secrets and local settings
+.env
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# course slides (not part of the app)
+presentation/

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docker Log Analyzer</title>
+<script src="/static/marked.min.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --border:#e2e5ea; --accent:#2563eb; --err:#dc2626; --ok:#16a34a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1e24; --text:#e6e8eb; --muted:#9aa3ae; --border:#2b3139; --accent:#60a5fa; --err:#f87171; --ok:#4ade80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:16px 20px; border-bottom:1px solid var(--border); }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+  main { display:grid; grid-template-columns: 280px 1fr; gap:16px; padding:16px 20px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; padding:16px; } }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; min-width:0; }
+  .card h2 { margin:0 0 10px; font-size:15px; }
+  #containers { list-style:none; margin:0; padding:0; }
+  #containers li { padding:8px 10px; border-radius:8px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+  #containers li:hover, #containers li.active { background:var(--bg); }
+  .name { font-weight:600; overflow:hidden; text-overflow:ellipsis; }
+  .status { font-size:12px; color:var(--muted); white-space:nowrap; }
+  .status.running { color:var(--ok); } .status.exited { color:var(--err); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-size:14px; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--text); border:1px solid var(--border); }
+  button:disabled { opacity:.5; cursor:default; }
+  pre { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; max-height:320px; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-word; margin:0; }
+  .err-line { color:var(--err); }
+  #analysis { line-height:1.5; }
+  #analysis pre { max-height:none; }
+  .muted { color:var(--muted); font-size:14px; }
+  .error-box { color:var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Docker Log Analyzer</h1>
+  <p>Pick a container, then ask the AI to explain its errors and suggest fixes.</p>
+</header>
+<main>
+  <section class="card">
+    <div class="row" style="justify-content:space-between;margin:0 0 10px"><h2 style="margin:0">Containers</h2><button class="secondary" onclick="loadContainers()">Refresh</button></div>
+    <ul id="containers"><li class="muted">Loading…</li></ul>
+  </section>
+  <section style="display:grid;gap:16px;min-width:0">
+    <div class="card">
+      <div class="row">
+        <h2 style="margin:0;flex:1" id="title">Logs</h2>
+        <label class="muted"><input type="checkbox" id="errorsOnly" onchange="loadLogs()"> Errors only</label>
+        <button id="analyzeBtn" onclick="analyze()" disabled>Explain errors with AI</button>
+      </div>
+      <pre id="logs">Select a container on the left.</pre>
+    </div>
+    <div class="card">
+      <h2>AI analysis</h2>
+      <div id="analysis" class="muted">No analysis yet.</div>
+    </div>
+  </section>
+</main>
+<script>
+let current = null;
+const ERR = /\b(error|err|exception|traceback|fatal|panic|critical|failed|failure|refused|denied|timeout|timed out|segfault|oom|killed|unhealthy)\b/i;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Show any raw HTML in the AI's answer as text, never run it.
+if (window.marked) marked.use({ renderer: { html: (html) => esc(typeof html === 'string' ? html : html.text) } });
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+async function loadContainers() {
+  const ul = document.getElementById('containers');
+  try {
+    const list = await api('/api/containers');
+    if (!list.length) { ul.innerHTML = '<li class="muted">No containers found.</li>'; return; }
+    ul.innerHTML = '';
+    list.forEach(c => {
+      const li = document.createElement('li');
+      if (current && current.id === c.id) li.classList.add('active');
+      li.innerHTML = `<span class="name" title="${esc(c.image)}">${esc(c.name)}</span><span class="status ${c.status}">${c.status}${c.status==='exited' ? ' ('+c.exit_code+')' : ''}</span>`;
+      li.onclick = () => { current = c; document.querySelectorAll('#containers li').forEach(x => x.classList.remove('active')); li.classList.add('active'); loadLogs(); };
+      ul.appendChild(li);
+    });
+  } catch (e) { ul.innerHTML = `<li class="error-box">${esc(e.message)}</li>`; }
+}
+
+async function loadLogs() {
+  if (!current) return;
+  document.getElementById('title').textContent = 'Logs: ' + current.name;
+  document.getElementById('analyzeBtn').disabled = false;
+  const pre = document.getElementById('logs');
+  pre.textContent = 'Loading…';
+  try {
+    const only = document.getElementById('errorsOnly').checked;
+    const { lines } = await api(`/api/containers/${current.id}/logs?errors_only=${only}`);
+    pre.innerHTML = lines.length ? lines.map(l => ERR.test(l) ? `<span class="err-line">${esc(l)}</span>` : esc(l)).join('\n') : '(no log lines)';
+    pre.scrollTop = pre.scrollHeight;
+  } catch (e) { pre.innerHTML = `<span class="error-box">${esc(e.message)}</span>`; }
+}
+
+async function analyze() {
+  const btn = document.getElementById('analyzeBtn');
+  const out = document.getElementById('analysis');
+  btn.disabled = true; out.className = 'muted'; out.textContent = 'Asking the AI… this can take up to a minute.';
+  try {
+    const res = await api(`/api/containers/${current.id}/analyze`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ errors_only: true }),
+    });
+    out.className = '';
+    out.innerHTML = (window.marked ? marked.parse(res.analysis) : `<pre>${esc(res.analysis)}</pre>`)
+      + (res.model ? `<p class="muted">Model: ${esc(res.model)} · ${res.lines_sent} log lines sent</p>` : '');
+  } catch (e) { out.className = 'error-box'; out.textContent = e.message; }
+  btn.disabled = false;
+}
+
+loadContainers();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+services:
+  log-analyzer:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    volumes:
+      # Lets the app read other containers' logs. Read-only is enough.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    extra_hosts:
+      # So the app can reach Ollama running on your computer.
+      - "host.docker.internal:host-gateway"
+
+  # A small container that crashes on purpose, so you have something to analyze.
+  # Start it with: docker compose --profile demo up -d
+  broken-demo:
+    build: ./demo
+    profiles: ["demo"]
+    restart: "no"
